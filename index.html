@@ -1,14 +1,15 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HTML Batch to PDF Merger</title>
   <style>
     :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      max-width: 900px;
+      max-width: 960px;
       margin: 30px auto;
       padding: 0 20px;
       background-color: #121212;
@@ -17,12 +18,35 @@
     }
     .controls {
       background: #1e1e1e;
-      padding: 20px;
-      border-radius: 10px;
+      padding: 24px;
+      border-radius: 12px;
       border: 1px solid #333;
       margin-bottom: 24px;
     }
-    input[type="file"] { margin: 12px 0; display: block; }
+    .controls h2 { margin: 0 0 8px 0; font-size: 1.5rem; }
+    .controls p { margin: 0 0 16px 0; color: #b0b0b0; font-size: 0.95rem; }
+
+    /* Drag & Drop Zone */
+    .drop-zone {
+      border: 2px dashed #4b5563;
+      border-radius: 10px;
+      padding: 28px 20px;
+      text-align: center;
+      background: #18181b;
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+      margin-bottom: 16px;
+    }
+    .drop-zone.dragover {
+      border-color: #3b82f6;
+      background: #1e293b;
+    }
+    .drop-zone p { margin: 4px 0; color: #d1d5db; }
+    .drop-zone .hint { font-size: 0.85rem; color: #9ca3af; }
+
+    input[type="file"] { display: none; }
+
+    .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     button {
       background: #2563eb;
       color: #fff;
@@ -31,18 +55,23 @@
       border-radius: 6px;
       cursor: pointer;
       font-weight: 600;
-      margin-right: 8px;
+      font-size: 0.95rem;
     }
-    button:disabled { background: #444; cursor: not-allowed; }
-    #status { font-size: 0.9rem; color: #aaa; margin-top: 8px; }
+    button:hover:not(:disabled) { background: #1d4ed8; }
+    button:disabled { background: #3f3f46; color: #a1a1aa; cursor: not-allowed; }
+    #clearBtn { background: #3f3f46; }
+    #clearBtn:hover { background: #52525b; }
 
-    /* 화면 미리보기 영역 */
+    #status { font-size: 0.9rem; color: #93c5fd; margin-top: 12px; }
+
+    /* Preview & Content Normalization */
     .merged-page {
       background: #fff;
-      color: #000;
+      color: #111;
       padding: 24px;
       margin-bottom: 20px;
       border-radius: 6px;
+      overflow-x: auto;
     }
     .file-header {
       font-size: 11px;
@@ -52,9 +81,29 @@
       margin-bottom: 14px;
     }
 
-    /* 인쇄(PDF 저장) 시 전용 스타일: 컨트롤 숨기고 페이지별로 깔끔하게 분할 */
+    /* Fix oversized unstyled icons/SVGs when original CSS is missing */
+    .merged-page svg {
+      max-width: 24px !important;
+      max-height: 24px !important;
+      width: auto !important;
+      height: auto !important;
+      vertical-align: middle;
+      display: inline-block;
+    }
+    .merged-page img {
+      max-width: 100% !important;
+      height: auto !important;
+    }
+
+    /* Print / Save as PDF rules */
     @media print {
-      body { background: #fff !important; color: #000 !important; margin: 0; padding: 0; max-width: 100%; }
+      body {
+        background: #fff !important;
+        color: #000 !important;
+        margin: 0;
+        padding: 0;
+        max-width: 100%;
+      }
       .controls { display: none !important; }
       .merged-page {
         padding: 0;
@@ -63,36 +112,88 @@
         page-break-after: always;
         break-after: page;
       }
-      .merged-page:last-child { page-break-after: auto; break-after: auto; }
+      .merged-page:last-child {
+        page-break-after: auto;
+        break-after: auto;
+      }
     }
   </style>
 </head>
 <body>
   <div class="controls">
-    <h2>HTML 일괄 → PDF 병합기</h2>
-    <p>HTML 파일 여러 개(100개 이상 가능)를 한 번에 선택하면, 불필요한 스크립트를 제거하고 눈으로 보이는 화면 그대로 합쳐줍니다.</p>
-    <input type="file" id="fileInput" accept=".html,.htm" multiple />
-    <button id="printBtn" disabled>PDF로 한 번에 저장</button>
-    <button id="clearBtn">초기화</button>
-    <div id="status">파일을 선택해주세요.</div>
+    <h2>HTML Batch to PDF Merger</h2>
+    <p>Combine up to <strong>200 HTML files</strong> per batch into a single, clean PDF while stripping heavy scripts and keeping your layout readable.</p>
+
+    <div class="drop-zone" id="dropZone">
+      <p><strong>Drag &amp; drop HTML files here</strong></p>
+      <p class="hint">or click to browse (.html, .htm — max 200 files per batch)</p>
+      <input type="file" id="fileInput" accept=".html,.htm" multiple />
+    </div>
+
+    <div class="actions">
+      <button id="printBtn" disabled>Save as Single PDF</button>
+      <button id="clearBtn">Clear All</button>
+    </div>
+    <div id="status">No files selected.</div>
   </div>
 
   <div id="preview"></div>
 
   <script>
+    const MAX_FILES = 200;
+    const DEFAULT_TITLE = 'HTML Batch to PDF Merger';
+    const dropZone = document.getElementById('dropZone');
     const fileInput = document.getElementById('fileInput');
     const preview = document.getElementById('preview');
     const status = document.getElementById('status');
     const printBtn = document.getElementById('printBtn');
     const clearBtn = document.getElementById('clearBtn');
 
-    fileInput.addEventListener('change', async (e) => {
-      const files = Array.from(e.target.files).sort((a, b) => a.name.localeCompare(b.name));
-      if (!files.length) return;
+    // Derive a clean common filename from uploaded files
+    function buildCommonFileName(files) {
+      if (files.length === 1) {
+        return files[0].name.replace(/\.(html|htm)$/i, '') + '_1_file';
+      }
+      const names = files.map(f =>
+        f.name
+          .replace(/\.(html|htm)$/i, '')
+          .replace(/^\d+[\s._-]*/, '') // strip leading numbering like "01 "
+          .trim()
+      );
+      let prefix = names[0];
+      for (let i = 1; i < names.length; i++) {
+        while (prefix.length > 0 && !names[i].toLowerCase().startsWith(prefix.toLowerCase())) {
+          prefix = prefix.slice(0, -1);
+        }
+      }
+      prefix = prefix
+        .replace(/[\s._\-:()]+$/g, '')
+        .replace(/[\\/:*?"<>|]/g, '_')
+        .trim();
+      const base = prefix.length >= 3 ? prefix : 'Merged_HTML';
+      return `${base}_${files.length}_files`;
+    }
+
+    async function handleFiles(fileList) {
+      const files = Array.from(fileList)
+        .filter(f => /\.(html|htm)$/i.test(f.name))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+
+      if (!files.length) {
+        status.textContent = 'Please select valid .html or .htm files.';
+        return;
+      }
+      if (files.length > MAX_FILES) {
+        status.textContent = `Too many files selected (${files.length}). Please upload up to ${MAX_FILES} files per batch.`;
+        return;
+      }
 
       preview.innerHTML = '';
-      status.textContent = `${files.length}개 파일 처리 중...`;
       printBtn.disabled = true;
+      status.textContent = `Processing ${files.length} file(s)...`;
+
+      const suggestedName = buildCommonFileName(files);
+      document.title = suggestedName;
 
       const parser = new DOMParser();
 
@@ -100,8 +201,8 @@
         const text = await file.text();
         const doc = parser.parseFromString(text, 'text/html');
 
-        // 용량 폭증 및 오작동 유발 태그 제거
-        doc.querySelectorAll('script, noscript, iframe, link[rel="preload"]').forEach(el => el.remove());
+        // Remove scripts, iframes, and unnecessary elements
+        doc.querySelectorAll('script, noscript, iframe, link[rel="preload"], .skip-to-content').forEach(el => el.remove());
 
         const pageDiv = document.createElement('div');
         pageDiv.className = 'merged-page';
@@ -111,7 +212,6 @@
         header.textContent = file.name;
         pageDiv.appendChild(header);
 
-        // 본문 내용만 깔끔하게 삽입
         const content = document.createElement('div');
         content.innerHTML = doc.body ? doc.body.innerHTML : text;
         pageDiv.appendChild(content);
@@ -119,15 +219,35 @@
         preview.appendChild(pageDiv);
       }
 
-      status.textContent = `완료! 총 ${files.length}개 파일이 병합되었습니다. 'PDF로 한 번에 저장'을 누르고 대상에서 'PDF로 저장'을 선택하세요.`;
+      status.textContent = `Ready! ${files.length} file(s) merged. Suggested PDF name: "${suggestedName}.pdf". Click "Save as Single PDF" and choose "Save as PDF".`;
       printBtn.disabled = false;
+    }
+
+    // Click to open file browser
+    dropZone.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+
+    // Drag & Drop events
+    ['dragenter', 'dragover'].forEach(evt => {
+      dropZone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropZone.classList.add('dragover');
+      });
     });
+    ['dragleave', 'drop'].forEach(evt => {
+      dropZone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropZone.classList.remove('dragover');
+      });
+    });
+    dropZone.addEventListener('drop', (e) => handleFiles(e.dataTransfer.files));
 
     printBtn.addEventListener('click', () => window.print());
     clearBtn.addEventListener('click', () => {
       fileInput.value = '';
       preview.innerHTML = '';
-      status.textContent = '파일을 선택해주세요.';
+      document.title = DEFAULT_TITLE;
+      status.textContent = 'No files selected.';
       printBtn.disabled = true;
     });
   </script>
